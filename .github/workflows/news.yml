@@ -1,5 +1,3 @@
-News
- · YML
 name: news
 on:
   push:
@@ -25,4 +23,3 @@ jobs:
         with:
           path: site
       - uses: actions/deploy-pages@v5
- 
