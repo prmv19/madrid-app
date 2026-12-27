@@ -53,7 +53,11 @@ function parseRss(xml) {
       try { link = new URL(link).searchParams.get('url') || link; } catch {}
     }
     const time = Date.parse(tag(block, 'pubDate')) || 0;
-    if (title && /^https?:\/\//.test(link)) items.push({ title, link, source, time });
+    let image = tag(block, 'News:Image').replace(/^http:/, 'https:');
+    if (image.includes('bing.com/th')) image += '&w=640&h=360&c=14';
+    // Краткое описание от издания (у Google вместо него только ссылки)
+    const text = link.includes('news.google.com') ? '' : tag(block, 'description').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 600);
+    if (title && /^https?:\/\//.test(link)) items.push({ title, link, source, time, image: image.startsWith('https://') ? image : '', text });
   }
   return items;
 }
@@ -69,26 +73,47 @@ async function fetchFeed(url) {
   return items;
 }
 
-// Сначала Google Новости, если не ответили — Bing Новости
+// Сначала Bing Новости (там есть картинки и описания), если мало — добавляем Google
 async function getNews(cat, lang) {
   const q = CATEGORIES[cat][lang];
   const loc = LOCALES[lang];
   const sources = [
-    'https://news.google.com/rss/search?q=' + encodeURIComponent(q + ' when:30d') + '&' + loc.google,
     'https://www.bing.com/news/search?format=rss&setlang=' + loc.bing + '&mkt=' + loc.bing + '&q=' + encodeURIComponent(q),
+    'https://news.google.com/rss/search?q=' + encodeURIComponent(q + ' when:30d') + '&' + loc.google,
   ];
+  const seen = new Set();
+  const all = [];
   for (const url of sources) {
+    if (all.length >= 10) break;
     try {
-      const seen = new Set();
-      return (await fetchFeed(url))
-        .filter((n) => { const k = n.title.toLowerCase(); return seen.has(k) ? false : seen.add(k); })
-        .sort((a, b) => b.time - a.time)
-        .slice(0, 48);
+      for (const n of await fetchFeed(url)) {
+        const k = n.title.toLowerCase();
+        if (!seen.has(k)) { seen.add(k); all.push(n); }
+      }
     } catch (e) {
       console.log('Источник не ответил:', cat, lang, e.message);
     }
   }
-  return null;
+  return all.length ? all.sort((a, b) => b.time - a.time).slice(0, 48) : null;
+}
+
+// Видео с официального YouTube-канала клуба
+async function getVideos() {
+  const get = async (url) => {
+    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0', Cookie: 'SOCS=CAI' }, signal: AbortSignal.timeout(10000) });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.text();
+  };
+  const page = await get('https://www.youtube.com/@realmadrid');
+  const id = page.match(/feeds\/videos\.xml\?channel_id=(UC[\w-]{22})/)?.[1];
+  if (!id) throw new Error('канал не найден');
+  const xml = await get('https://www.youtube.com/feeds/videos.xml?channel_id=' + id);
+  return xml.split('<entry>').slice(1).map((b) => ({
+    id: tag(b, 'yt:videoId'),
+    title: tag(b, 'title'),
+    time: Date.parse(tag(b, 'published')) || 0,
+    short: b.includes('/shorts/'),
+  })).filter((v) => /^[\w-]{11}$/.test(v.id)).sort((a, b) => b.short - a.short || b.time - a.time);
 }
 
 mkdirSync('site/data', { recursive: true });
@@ -101,6 +126,10 @@ for (const lang of Object.keys(LOCALES)) {
     writeFileSync('site/data/' + lang + '-' + cat + '.json', JSON.stringify(items || []));
   }
 }
+let videos = [];
+try { videos = await getVideos(); } catch (e) { console.log('Видео не получены:', e.message); }
+writeFileSync('site/data/video.json', JSON.stringify(videos));
+console.log('Видео:', videos.length);
 console.log('Обновлено разделов:', ok);
 // Если не ответило почти всё, не заменяем сайт пустым
 if (ok < 17) process.exit(1);
